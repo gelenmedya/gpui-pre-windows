@@ -1,5 +1,8 @@
 use std::{
-    sync::LazyLock,
+    sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -23,6 +26,32 @@ static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
 const VSYNC_INTERVAL_THRESHOLD: Duration = Duration::from_millis(1);
 const DEFAULT_VSYNC_INTERVAL: Duration = Duration::from_micros(16_666); // ~60Hz
 
+/// rustyfiles: the display's refresh period in microseconds (0 until the vsync thread starts).
+static INTERVAL_US: AtomicU64 = AtomicU64::new(0);
+/// rustyfiles: when the vsync thread last woke for a vblank, in nanoseconds after `ORIGIN` (0: never).
+static LAST_VSYNC_NS: AtomicU64 = AtomicU64::new(0);
+static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// The refresh period the vsync thread follows (60 Hz until it has measured one).
+pub(crate) fn interval() -> Duration {
+    match INTERVAL_US.load(Ordering::Relaxed) {
+        0 => DEFAULT_VSYNC_INTERVAL,
+        us => Duration::from_micros(us),
+    }
+}
+
+/// The last vblank the vsync thread woke for, if it was within the last two refresh periods. Frames drawn for that vblank are
+/// shown at evenly spaced times, so motion stepped by this clock (smooth scrolling) moves evenly on screen, unlike motion stepped by
+/// the time `WM_PAINT` happened to arrive.
+pub(crate) fn last_vsync() -> Option<Instant> {
+    let ns = LAST_VSYNC_NS.load(Ordering::Acquire);
+    if ns == 0 {
+        return None;
+    }
+    let at = *ORIGIN + Duration::from_nanos(ns);
+    (at.elapsed() < interval() * 2).then_some(at)
+}
+
 pub(crate) struct VSyncProvider {
     interval: Duration,
     f: Box<dyn Fn() -> bool>,
@@ -35,6 +64,7 @@ impl VSyncProvider {
             .log_err()
             .unwrap_or(DEFAULT_VSYNC_INTERVAL);
         let f = Box::new(|| unsafe { DwmFlush().is_ok() });
+        INTERVAL_US.store(interval.as_micros().max(1) as u64, Ordering::Relaxed);
         Self { interval, f }
     }
 
@@ -54,6 +84,8 @@ impl VSyncProvider {
             std::thread::sleep(self.interval);
             FrameRequestSource::LocalSchedule
         } else {
+            let ns = ORIGIN.elapsed().as_nanos().max(1) as u64;
+            LAST_VSYNC_NS.store(ns, Ordering::Release);
             FrameRequestSource::NativeCallback
         }
     }

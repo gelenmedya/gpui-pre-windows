@@ -102,8 +102,10 @@ fn smooth_step(handle: HWND) -> Option<PlatformInput> {
         let mut m = m.borrow_mut();
         let key = handle.0 as isize;
         let s = m.get_mut(&key)?;
-        let now = std::time::Instant::now();
-        let dt = (now - s.last).as_secs_f32().clamp(0.001, 0.05);
+        // Stepped by the vblank clock, not by when this paint arrived: the frames are shown at evenly spaced vblanks, and a step
+        // sized by the paint's own (jittery) time would move the list unevenly on screen.
+        let now = crate::vsync::last_vsync().unwrap_or_else(std::time::Instant::now);
+        let dt = now.saturating_duration_since(s.last).as_secs_f32().clamp(0.001, 0.05);
         s.last = now;
         let k = 1.0 - (-dt / SMOOTH_TAU).exp();
         let done = s.remaining.x.abs() < 0.04 && s.remaining.y.abs() < 0.04;
@@ -888,10 +890,9 @@ impl WindowsWindowInner {
                 s.modifiers = modifiers;
             });
             self.state.callbacks.input.set(Some(func));
+            // The next vblank draws it (a parked vsync thread wakes and invalidates at once). Invalidating here as well drew an
+            // extra frame between two vblanks for every notch, which the compositor then dropped.
             crate::demand::request();
-            unsafe {
-                let _ = InvalidateRect(Some(handle), None, false);
-            }
             return Some(0);
         }
         let input = PlatformInput::Scroll(ScrollEvent {
