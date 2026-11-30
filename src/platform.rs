@@ -832,12 +832,34 @@ impl Platform for WindowsPlatform {
         if !self.is_windowed() {
             return Err(anyhow!("cannot open windows while headless"));
         }
-        let window = WindowsWindow::new(handle, options, self.generate_creation_info())?;
+        let creation_info = self.generate_creation_info();
+        let created_on = creation_info.directx_devices.device.clone();
+        let window = WindowsWindow::new(handle, options, creation_info)?;
         let handle = window.get_raw_handle();
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
         });
+        // rustyfiles: the renderer can switch devices (hybrid.rs; the fast start does it right after launch, from WARP to the
+        // card) while this window is being made. The switch moves the windows in the list, and this one was not in it yet: it
+        // kept the device it was made with (WARP) for good, while everything else, the hybrid state included, said "GPU". The
+        // first window of a fast start drew on the CPU this way at 2560x1440: 45-80 ms a frame. Moved now if the platform's
+        // device changed meanwhile (the switch's own second look, in `switch_backend`, covers the other order).
+        let current = self.inner.state.directx_devices.borrow().clone();
+        if let Some(mut current) = current
+            && windows::core::Interface::as_raw(&current.device) != windows::core::Interface::as_raw(&created_on)
+        {
+            log::info!("window made during a renderer switch: moving it to the {} device", current.backend.label());
+            current.graceful_switch = true;
+            unsafe {
+                SendMessageW(
+                    handle,
+                    WM_GPUI_GPU_DEVICE_LOST,
+                    Some(WPARAM(self.inner.validation_number)),
+                    Some(LPARAM(&current as *const _ as _)),
+                );
+            }
+        }
 
         Ok(Box::new(window))
     }
@@ -1934,7 +1956,8 @@ fn switch_backend(
     new_devices.graceful_switch = true;
     let lparam = LPARAM(&new_devices as *const _ as _);
     let mut failed = false;
-    for window in window_handles(&all_windows) {
+    let first_look = window_handles(&all_windows);
+    for window in first_look.iter() {
         let result = unsafe {
             SendMessageW(
                 window.as_raw(),
@@ -1969,6 +1992,22 @@ fn switch_backend(
     if let Some(text_system) = text_system.upgrade() {
         text_system.handle_gpu_lost(&new_devices).log_err();
     }
+
+    // rustyfiles: a window that was being made during step 1 was not in the list then, and was made with the old device. If
+    // it was added to the list before the platform took the new device (step 2), `open_window` saw no change and moved
+    // nothing, so it is moved here. (In the other order `open_window` moved it, and this is a no-op for it.)
+    new_devices.graceful_switch = true;
+    let lparam = LPARAM(&new_devices as *const _ as _);
+    for window in window_handles(&all_windows) {
+        if first_look.iter().any(|w| w.as_raw() == window.as_raw()) {
+            continue;
+        }
+        log::info!("renderer switch: a window made meanwhile moves to {} too", to.label());
+        unsafe {
+            SendMessageW(window.as_raw(), WM_GPUI_GPU_DEVICE_LOST, Some(WPARAM(validation_number)), Some(lparam));
+        }
+    }
+    new_devices.graceful_switch = false;
 
     // 3. Forced redraw: renders the first frame on the new device, then commits it.
     for window in window_handles(&all_windows) {

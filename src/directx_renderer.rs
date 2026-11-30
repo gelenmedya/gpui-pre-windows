@@ -218,6 +218,11 @@ impl DirectXRenderer {
     /// DirectComposition visual) until [`finish_switch`](Self::finish_switch) runs after the first
     /// frame has been rendered on the new device. The caller must force a full redraw afterwards
     /// (the atlas starts empty on the new device).
+    /// Whether this renderer draws with `device` (the same COM object).
+    pub(crate) fn uses_device(&self, device: &ID3D11Device) -> bool {
+        self.devices.as_ref().is_some_and(|d| d.device.as_raw() == device.as_raw())
+    }
+
     pub(crate) fn begin_switch(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
         if self.direct_composition.is_none() {
             // Without DirectComposition the swap chain is bound to the HWND and a second one

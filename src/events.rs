@@ -1680,6 +1680,11 @@ impl WindowsWindowInner {
         }
         let devices = lparam.0 as *const DirectXDevices;
         let devices = unsafe { &*devices };
+        // rustyfiles: a window can be asked twice to move to the same device (a window that was being made while the renderer
+        // switched is caught both by `open_window` and by `switch_backend`, see there); the second time there is nothing to do.
+        if devices.graceful_switch && self.state.renderer.borrow().uses_device(&devices.device) {
+            return Some(0);
+        }
         if devices.graceful_switch {
             // Planned hybrid-renderer switch (not a lost device): build the new backend, keep the
             // old frame on screen, and let the forced redraw that follows present + commit.
