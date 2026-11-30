@@ -1729,9 +1729,16 @@ impl WindowsWindowInner {
             // `begin_vsync_thread`), so the deferred frame still gets drawn,
             // at most one vsync late.
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+            // rustyfiles: with demand-driven frames (demand.rs) the vsync thread re-invalidates only windows that asked, so ask.
+            crate::demand::request();
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
+        // rustyfiles: validate before drawing, not after. A frame that takes longer than a refresh period (a maximized window at
+        // 180 Hz: ~7 ms against 5.6 ms) is still being drawn when the vsync thread invalidates the window for the next one; a
+        // ValidateRect at the end wiped that invalidation, the demand that caused it was already used up, and no frame came until
+        // the next input (a smooth scroll stopped between wheel notches: 60-120 ms stalls, measured).
+        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         self.state.direct_manipulation.update();
 
@@ -1788,7 +1795,6 @@ impl WindowsWindowInner {
 
         self.state.callbacks.request_frame.set(Some(request_frame));
         self.update_ime_enabled(handle);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         Some(0)
     }
