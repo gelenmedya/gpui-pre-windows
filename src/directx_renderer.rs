@@ -1018,8 +1018,12 @@ impl DirectXRenderer {
             let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
             let render_params: IDWriteRenderingParams1 =
                 factory.CreateRenderingParams().unwrap().cast().unwrap();
+            // rustyfiles: with GDI's text (`GDI_TEXT`), gamma 1.6. Measured pixel by pixel against File Explorer's own names (26 in
+            // Large icons, on a system whose ClearType gamma is 1.8): a difference of 1,024 a name, against 2,288 with the system's
+            // 1.8 and 19,172 with 1.4; GDI's TextRenderer against Explorer, 10.
+            let gamma = if crate::direct_write::gdi_text() { 1.6 } else { render_params.GetGamma() };
             FontInfo {
-                gamma_ratios: gpui::get_gamma_correction_ratios(render_params.GetGamma()),
+                gamma_ratios: gpui::get_gamma_correction_ratios(gamma),
                 grayscale_enhanced_contrast: render_params.GetGrayscaleEnhancedContrast(),
                 subpixel_enhanced_contrast: render_params.GetEnhancedContrast(),
                 is_bgr: render_params.GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_BGR,

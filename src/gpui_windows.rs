@@ -47,6 +47,8 @@ pub(crate) use wrapper::*;
 pub use platform::WindowsPlatform;
 /// rustyfiles: keep owner windows looking active while an app popup menu has focus.
 pub use window::KEEP_ACTIVE_LOOK;
+/// rustyfiles: text drawn as GDI's ClearType draws it (File Explorer's list).
+pub use direct_write::GDI_TEXT;
 /// rustyfiles: smooth wheel scrolling on/off.
 pub use events::SMOOTH_SCROLL;
 
