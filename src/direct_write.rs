@@ -27,6 +27,15 @@ use windows_numerics::Vector2;
 use crate::*;
 use gpui::*;
 
+/// rustyfiles: text drawn as GDI's ClearType draws it (File Explorer's list): glyphs on whole pixels, their outlines fitted to the
+/// pixel grid, GDI's whole-pixel advances (see `create_glyph_run_analysis`). Set by the app before its first window draws: glyphs
+/// already in the atlas keep the look they were drawn with.
+pub static GDI_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn gdi_text() -> bool {
+    GDI_TEXT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Debug)]
 struct FontInfo {
     font_family_h: HSTRING,
@@ -633,12 +642,27 @@ impl DirectWriteState {
                     format.SetFontFallback(fallbacks)?;
                 }
 
-                let layout = components.factory.CreateTextLayout(
-                    text_wide,
-                    &format,
-                    f32::INFINITY,
-                    f32::INFINITY,
-                )?;
+                // rustyfiles: with GDI's text, GDI's whole-pixel advances too. Glyphs on whole pixels with the natural
+                // advances (fractions) came out 6 or 7 px apart at random: "Jueg os". (Pixels per DIP 1: laid out in logical
+                // pixels; right at 100 %, close elsewhere.)
+                let layout = if gdi_text() {
+                    components.factory.CreateGdiCompatibleTextLayout(
+                        text_wide,
+                        &format,
+                        f32::INFINITY,
+                        f32::INFINITY,
+                        1.0,
+                        None,
+                        false,
+                    )?
+                } else {
+                    components.factory.CreateTextLayout(
+                        text_wide,
+                        &format,
+                        f32::INFINITY,
+                        f32::INFINITY,
+                    )?
+                };
                 let current_text = &text[utf8_offset..(utf8_offset + first_run.len)];
                 utf8_offset += first_run.len;
                 let current_text_utf16_length = current_text.encode_utf16().count() as u32;
@@ -772,28 +796,41 @@ impl DirectWriteState {
             dx: 0.0,
             dy: 0.0,
         };
-        let baseline_origin_x =
-            params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor;
-        let baseline_origin_y = params.subpixel_variant.y as f32
-            / gpui::SUBPIXEL_VARIANTS_Y as f32
-            / params.scale_factor;
+        // rustyfiles: with GDI's text, GDI's ClearType, as File Explorer's list draws its text: each glyph on the nearest whole pixel and its
+        // outline fitted to the pixel grid. The natural mode puts glyphs at quarter pixels and keeps their outlines as drawn: thinner,
+        // lighter stems next to Explorer's.
+        let gdi = gdi_text();
+        let (baseline_origin_x, baseline_origin_y) = if gdi {
+            let fraction = params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32;
+            ((if fraction >= 0.5 { 1.0 } else { 0.0 }) / params.scale_factor, 0.0)
+        } else {
+            (
+                params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
+                params.subpixel_variant.y as f32 / gpui::SUBPIXEL_VARIANTS_Y as f32 / params.scale_factor,
+            )
+        };
 
         let mut rendering_mode = DWRITE_RENDERING_MODE1::default();
         let mut grid_fit_mode = DWRITE_GRID_FIT_MODE::default();
-        unsafe {
-            font.font_face.GetRecommendedRenderingMode(
-                params.font_size.as_f32(),
-                // Using 96 as scale is applied by the transform
-                96.0,
-                96.0,
-                Some(&transform),
-                false,
-                DWRITE_OUTLINE_THRESHOLD_ANTIALIASED,
-                DWRITE_MEASURING_MODE_NATURAL,
-                None,
-                &mut rendering_mode,
-                &mut grid_fit_mode,
-            )?;
+        if gdi {
+            rendering_mode = DWRITE_RENDERING_MODE1_GDI_CLASSIC;
+            grid_fit_mode = DWRITE_GRID_FIT_MODE_ENABLED;
+        } else {
+            unsafe {
+                font.font_face.GetRecommendedRenderingMode(
+                    params.font_size.as_f32(),
+                    // Using 96 as scale is applied by the transform
+                    96.0,
+                    96.0,
+                    Some(&transform),
+                    false,
+                    DWRITE_OUTLINE_THRESHOLD_ANTIALIASED,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                    None,
+                    &mut rendering_mode,
+                    &mut grid_fit_mode,
+                )?;
+            }
         }
         let rendering_mode = match rendering_mode {
             DWRITE_RENDERING_MODE1_OUTLINE => DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
@@ -811,7 +848,7 @@ impl DirectWriteState {
                 &glyph_run,
                 Some(&transform),
                 rendering_mode,
-                DWRITE_MEASURING_MODE_NATURAL,
+                if gdi { DWRITE_MEASURING_MODE_GDI_CLASSIC } else { DWRITE_MEASURING_MODE_NATURAL },
                 grid_fit_mode,
                 antialias_mode,
                 baseline_origin_x,
