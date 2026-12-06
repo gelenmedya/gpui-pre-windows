@@ -1,6 +1,6 @@
 # gpui-pre-windows fork (rustyfiles hybrid renderer)
 
-Copy of crates.io `gpui-pre-windows` 0.3.11 (zed@f816e1f, crate `gpui_windows`); rustyfiles pulls it in
+Copy of crates.io `gpui-pre-windows` 0.3.15 (zed@a36d485, crate `gpui_windows`); rustyfiles pulls it in
 with `[patch.crates-io]` pointing at this repository. Registry `Cargo.lock` / `.cargo-ok` were dropped.
 Goal of the fork: **the UI keeps drawing when the GPU or the CPU is saturated** by hot-swapping the whole
 window between a hardware D3D11 device ("GPU") and Direct3D 11 WARP ("CPU", Microsoft's software
@@ -54,8 +54,8 @@ Env vars (read once at startup):
    `IDCompositionVisual::SetContent(new swap chain)` + `Commit()`: DWM swaps atomically. The old swap chain,
    device and context are released afterwards (the DComp device is device-independent, so it does not pin the old
    D3D device). If the commit fails it is retried on the next frame.
-7. The text system (DirectWrite color glyph rasterizer) and platform-level device state are moved to the new device
-   (same calls as the device-lost path), without its 350 + 200 ms sleeps.
+7. The platform-level device state is moved to the new device (same calls as the device-lost path), without its 350 + 200 ms
+   sleeps. (Up to 0.3.14 the text system's color glyph rasterizer was moved too; since 0.3.15 it no longer uses a device.)
 
 If DirectComposition is disabled (`GPUI_DISABLE_DIRECT_COMPOSITION`), the HWND-bound swap chain cannot coexist
 with a second one; `begin_switch` then falls back to the upstream destructive device-lost path (may flicker).
@@ -187,3 +187,11 @@ the advances either way).
 - With the fast start, the first window was made on WARP while the monitor thread was already handing the card's device to the vsync thread. `switch_backend` moves the windows in the window list, and `open_window` adds a window to that list only after the window (and its renderer, on the device of that moment) exists. A window made during the switch was therefore never moved: it drew on WARP for the rest of the run, while the platform, the text system and `hybrid::current_backend()` said GPU, so nothing tried again. In rustyfiles at 2560x1440 that was 45-80 ms a frame. The log of such a run has "renderer switched CPU -> GPU" but no "new GPU device ready" or "new swap chain committed".
 - `open_window` now compares the device the window was made with against the platform's device once the window is in the list, and moves the window (the same graceful switch as `switch_backend`) when they differ. `switch_backend` looks at the list again after the platform has the new device, and moves windows that were not in its first look, which covers the other order. A window asked twice to move to the device it already uses does nothing (`DirectXRenderer::uses_device`).
 - Measured in rustyfiles with `RUSTYFILES_FAST_START=1`, a maximized 2560x1440 window, posted wheel notches, the same build without and with this change, three launches each. 90th-percentile time to draw a frame: 4, 42 and 75 ms before (it depends on the timing of each launch), 3.9-4.3 ms after (max 5.5 ms). In all three launches the window was caught by `open_window`; the second look in `switch_backend` was not seen to fire. With the fast start off nothing changes (4.5 vs 4.4 ms), and idle CPU is the same (0.6-1.1 % of a core either way).
+
+## Rebase onto 0.3.15 (zed@a36d485, 2026-12-06)
+Three-way merge: base 0.3.11, ours = this fork, theirs = upstream 0.3.15. Where upstream changed the same code:
+- `src/events.rs`: upstream took `WM_USER + 11` for `WM_GPUI_PRESENTABILITY_CHANGED`, so `WM_GPUI_REPLAY_BOUNDS` is `WM_USER + 12`.
+- `src/direct_write.rs`: upstream added tab glyphs to the glyph run callback (`text`); the right-to-left pen (`is_rtl`, `pen_x`) is kept in the other branch.
+- `src/directx_renderer.rs`: upstream draws paths with a depth-stencil texture instead of the two window-sized textures (one of them 4x multisampled), so the fork's lazy path textures (`ensure_path_targets`, made at the first path) are gone: there is nothing left to be lazy about. The device-independent DirectComposition device stays; `CreateTargetForHwnd` takes upstream's `false`.
+- `src/platform.rs`: upstream's text system no longer holds a device, so `attach_gpu` and `switch_backend` no longer call `handle_gpu_lost`; `src/color_text_raster.hlsl` is removed upstream and here.
+Needs Rust 1.100 (upstream uses `std::mem::DropGuard`).
