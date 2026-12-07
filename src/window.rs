@@ -1290,6 +1290,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        let _drop_call = self.0.state.draw_coordinator.enter_drop_call();
         unsafe {
             let idata_obj = pdataobj.ok()?;
             let cursor_position = POINT { x: pt.x, y: pt.y };
@@ -1331,6 +1332,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        let _drop_call = self.0.state.draw_coordinator.enter_drop_call();
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
         unsafe {
             // rustyfiles fork: app-chosen effect, one the source allows (see dnd_hint.rs)
@@ -1359,6 +1361,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
+        let _drop_call = self.0.state.draw_coordinator.enter_drop_call();
         unsafe {
             self.0.drop_target_helper.DragLeave().log_err();
         }
@@ -1377,6 +1380,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        let _drop_call = self.0.state.draw_coordinator.enter_drop_call();
         let idata_obj = pdataobj.ok()?;
         // rustyfiles fork: a drop while a mouse button is still held is not the user's. A drop comes when the drag's source takes
         // the button for released; when it is wrong about that (rustyfiles issue 1072: "passing over a folder tab can move the
