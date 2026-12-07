@@ -1785,6 +1785,22 @@ fn dwm_acrylic(hwnd: HWND) -> bool {
 /// (Mica stays tinted, caption stays active) — like Windows' own menus.
 pub static KEEP_ACTIVE_LOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// rustyfiles: while true, the pointer over our windows is Windows' "busy" one (`IDC_WAIT`), the one Explorer shows while its
+/// right-click menu is being built.
+pub static BUSY_CURSOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The cursor while [`BUSY_CURSOR`] is on.
+pub(crate) fn busy_cursor() -> Option<HCURSOR> {
+    unsafe { LoadCursorW(None, IDC_WAIT).ok() }
+}
+
+/// rustyfiles: turns the "busy" pointer on or off, at once (not only at the next mouse move).
+pub fn set_busy_cursor(on: bool) {
+    BUSY_CURSOR.store(on, std::sync::atomic::Ordering::Relaxed);
+    let cursor = if on { busy_cursor() } else { unsafe { LoadCursorW(None, IDC_ARROW).ok() } };
+    unsafe { SetCursor(cursor) };
+}
+
 fn dwm_set_window_composition_attribute(hwnd: HWND, backdrop_type: u32) {
     let mut version = unsafe { std::mem::zeroed() };
     let status = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut version) };

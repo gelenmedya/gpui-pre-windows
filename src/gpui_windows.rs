@@ -59,6 +59,8 @@ pub(crate) use wrapper::*;
 pub use platform::WindowsPlatform;
 /// rustyfiles: keep owner windows looking active while an app popup menu has focus.
 pub use window::KEEP_ACTIVE_LOOK;
+/// rustyfiles: Windows' "busy" pointer over the app's windows (a right-click menu being built).
+pub use window::{BUSY_CURSOR, set_busy_cursor};
 /// rustyfiles: smooth wheel scrolling on/off.
 pub use events::SMOOTH_SCROLL;
 

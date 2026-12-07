@@ -1535,7 +1535,7 @@ impl WindowsWindowInner {
             Some(HCURSOR(lparam.0 as _))
         });
 
-        if had_cursor != self.state.current_cursor.get().is_some() {
+        if had_cursor != self.state.current_cursor.get().is_some() && !crate::window::BUSY_CURSOR.load(Ordering::Relaxed) {
             unsafe { SetCursor(self.state.current_cursor.get()) };
         }
 
@@ -1558,7 +1558,9 @@ impl WindowsWindowInner {
         {
             return None;
         }
-        let cursor = if self.state.cursor_visible.load(Ordering::Relaxed) {
+        let cursor = if crate::window::BUSY_CURSOR.load(Ordering::Relaxed) {
+            crate::window::busy_cursor()
+        } else if self.state.cursor_visible.load(Ordering::Relaxed) {
             self.state.current_cursor.get()
         } else {
             None
