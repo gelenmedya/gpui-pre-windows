@@ -343,16 +343,22 @@ impl DirectXRenderer {
     }
 
     #[inline]
-    fn present(&mut self) -> Result<()> {
+    fn present(&mut self, late: bool) -> Result<()> {
         let resources = self.resources.as_ref().expect("resources missing");
         // rustyfiles: a frame the swap chain has room for is shown at the next vblank (sync interval 1), so each vblank shows exactly
         // one frame. With sync interval 0 the compositor showed whichever frame was newest when it composed: frames drawn just after
         // a vblank came in late or two at a time, a third of them were never shown (PresentMon: 152 of 485 while scrolling at
         // 180 Hz) and the ones shown stayed up for one to four vblanks, which looks like stutter. Without room (the window is not
         // being composed, or a frame came out of turn), it is presented as before rather than waiting for one.
-        let sync = match &resources.frame_latency {
-            Some(f) if f.wait() => 1,
-            _ => 0,
+        // When a frame already exceeded the display refresh interval (e.g., maximized on high-refresh displays), present immediately
+        // (sync 0) instead of waiting for an extra vblank.
+        let sync = if late {
+            0
+        } else {
+            match &resources.frame_latency {
+                Some(f) if f.wait() => 1,
+                _ => 0,
+            }
         };
         let result = unsafe { resources.swap_chain.Present(sync, DXGI_PRESENT(0)) };
         result.ok().context("Presenting swap chain failed")
@@ -453,7 +459,7 @@ impl DirectXRenderer {
             // Before Present, so Present flushes it (it is polled with DONOTFLUSH).
             self.issue_latency_probe();
         }
-        self.present()?;
+        self.present(started.elapsed() >= crate::vsync::interval())?;
         if frame_log {
             // Debug (RUSTYFILES_FRAME_LOG): include the time the GPU/WARP needs to finish the frame,
             // otherwise a saturated GPU hides behind the asynchronous Present.
@@ -1991,7 +1997,7 @@ impl FrameLatency {
     fn new(swap_chain: &IDXGISwapChain1) -> Option<Self> {
         let swap_chain = swap_chain.cast::<IDXGISwapChain2>().log_err()?;
         unsafe {
-            swap_chain.SetMaximumFrameLatency(1).log_err()?;
+            swap_chain.SetMaximumFrameLatency(2).log_err()?;
             let handle = swap_chain.GetFrameLatencyWaitableObject();
             (!handle.is_invalid()).then_some(Self(handle))
         }
