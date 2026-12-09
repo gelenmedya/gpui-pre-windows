@@ -1622,6 +1622,25 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                             .select_and_cache_font(context.components, &font)
                             .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?,
                     };
+                    // The name can lead to another file than the one DirectWrite drew with: two fonts may share a family name
+                    // (Windows 11's Cascadia Mono in C:\Windows\Fonts has no Hebrew or Arabic, Windows Terminal's newer one does).
+                    // The glyph ids are the drawn face's, so they must be rasterized with that face, not the one the name finds,
+                    // or Hebrew and Arabic come out as other glyphs of the wrong file.
+                    let named = &context.text_system.fonts[font_id.0];
+                    let font_id = if font_file_identity(&named.font_face) == font_file_identity(font_face) {
+                        font_id
+                    } else {
+                        let info = FontInfo {
+                            font_family_h: named.font_family_h.clone(),
+                            font_face: font_face.clone(),
+                            features: named.features.clone(),
+                            fallbacks: named.fallbacks.clone(),
+                            font_collection: named.font_collection.clone(),
+                        };
+                        let font_id = FontId(context.text_system.fonts.len());
+                        context.text_system.fonts.push(info);
+                        font_id
+                    };
                     context
                         .text_system
                         .font_info_cache
@@ -1859,6 +1878,29 @@ fn get_font_names_from_collection(
         }
 
         result
+    }
+}
+
+/// Which file (and which face in it) a font face was made from: the bytes of its first file's reference key, which hold the
+/// path and the write time for a local file, and the face's index in that file.
+fn font_file_identity(font_face: &IDWriteFontFace3) -> Option<(Vec<u8>, u32)> {
+    unsafe {
+        let mut count = 0u32;
+        font_face.GetFiles(&mut count, None).ok()?;
+        if count == 0 {
+            return None;
+        }
+        let mut files: Vec<Option<IDWriteFontFile>> = vec![None; count as usize];
+        font_face.GetFiles(&mut count, Some(files.as_mut_ptr())).ok()?;
+        let file = files.first()?.as_ref()?;
+        let mut key = std::ptr::null_mut();
+        let mut size = 0u32;
+        file.GetReferenceKey(&mut key, &mut size).ok()?;
+        if key.is_null() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(key as *const u8, size as usize).to_vec();
+        Some((bytes, font_face.GetIndex()))
     }
 }
 
