@@ -16,6 +16,7 @@ rasterizer running the same HLSL shaders).
 | `src/events.rs` | `WM_GPUI_GPU_DEVICE_LOST` with `graceful_switch` runs `begin_switch` instead of the destructive device-lost path. |
 | `src/platform.rs` | Vsync thread picks up a pre-warmed device and runs `switch_backend()`; monitor started in `attach_gpu()`. |
 | `src/events.rs`, `src/window.rs` (closing) | The OLE drop target is revoked in `WM_DESTROY`, while the HWND is still valid. Upstream revokes it in `WindowsWindow::drop`, after a user-closed window is already destroyed: `RevokeDragDrop` failed, the drop target kept its `Rc<WindowsWindowInner>` and every closed window leaked its state and GPU buffers (~28 MB, rustyfiles issue #3). `drop` only hides/destroys a window that still exists. Live windows are counted (`windows alive`, debug log). |
+| `src/direct_write.rs` (fallback faces) | A glyph run drawn with a face the text system did not create (font fallback) is rasterized with that face. Upstream turns the face into a family name and looks the name up, which finds another file when two fonts share the name: with Windows Terminal installed, its newer Cascadia Mono (with Hebrew and Arabic) draws a fallback run, and the glyph ids were rasterized with `C:\Windows\Fonts\CascadiaMono.ttf` (without them), so Hebrew and Arabic came out as other glyphs. |
 
 ## Public API (`gpui_windows::hybrid`)
 
