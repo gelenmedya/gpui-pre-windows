@@ -176,16 +176,90 @@ type CreatedDevice = (
     D3D_FEATURE_LEVEL,
 );
 
-/// First hardware (non-software) adapter that can create a usable D3D11 device.
-fn get_hardware_adapter(
-    dxgi_factory: &IDXGIFactory6,
-    debug_layer_available: bool,
-) -> Result<CreatedDevice> {
+/// What the user chose for this program in Windows' graphics settings (Settings > System > Display > Graphics): 1 power saving,
+/// 2 high performance, 0 when nothing was chosen (Windows decides). Windows keeps it per program path.
+fn user_gpu_preference() -> u32 {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::{HSTRING, w};
+    let Ok(exe) = std::env::current_exe() else { return 0 };
+    let name = HSTRING::from(exe.as_os_str());
+    let mut buf = [0u16; 256];
+    let mut len = (buf.len() * 2) as u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\DirectX\\UserGpuPreferences"),
+            &name,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    if read.is_err() {
+        return 0;
+    }
+    let text = String::from_utf16_lossy(&buf[..(len as usize / 2).min(buf.len())]);
+    gpu_preference_of(&text)
+}
+
+/// The number in a value like "SwapEffectUpgradeEnable=1;GpuPreference=2;" (0 when it has none).
+fn gpu_preference_of(text: &str) -> u32 {
+    text.trim_end_matches('\0')
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix("GpuPreference="))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The hardware adapters in the order they are tried. A choice the user made for this program in Windows' graphics settings is
+/// followed: Windows then lists that adapter first. Otherwise the adapter the primary monitor is connected to comes first. On a
+/// laptop with two graphics chips that is the one built into the processor: it draws this interface easily, saves the battery,
+/// spares a copy of every frame to the other chip, and only from it does Desktop Duplication work (a laptop with an RTX 3050 had
+/// no HyperGlass in rustyfiles while Windows listed the RTX first, Discord 2026-12-14). With the monitors on a graphics card, as
+/// on most desktops, that card comes first as before.
+fn adapters_in_order(dxgi_factory: &IDXGIFactory6) -> Vec<IDXGIAdapter1> {
+    let mut all = Vec::new();
     for adapter_index in 0.. {
         let Ok(adapter) = (unsafe { dxgi_factory.EnumAdapters(adapter_index) }) else {
             break;
         };
-        let adapter: IDXGIAdapter1 = adapter.cast()?;
+        if let Ok(adapter) = adapter.cast::<IDXGIAdapter1>() {
+            all.push(adapter);
+        }
+    }
+    let preference = user_gpu_preference();
+    if preference != 0 {
+        log::info!("GPU: this program is set to {} in Windows' graphics settings", if preference == 1 { "power saving" } else { "high performance" });
+        return all;
+    }
+    let primary = unsafe {
+        windows::Win32::Graphics::Gdi::MonitorFromPoint(
+            windows::Win32::Foundation::POINT { x: 0, y: 0 },
+            windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY,
+        )
+    };
+    let drives_primary = |adapter: &IDXGIAdapter1| {
+        (0..).map_while(|o| unsafe { adapter.EnumOutputs(o) }.ok()).any(|output| {
+            unsafe { output.GetDesc() }.is_ok_and(|d| d.Monitor == primary)
+        })
+    };
+    if let Some(i) = all.iter().position(drives_primary) {
+        if i != 0 {
+            let first = all.remove(i);
+            all.insert(0, first);
+            log::info!("GPU: the adapter the primary monitor is connected to goes first");
+        }
+    }
+    all
+}
+
+/// First hardware (non-software) adapter, in [`adapters_in_order`], that can create a usable D3D11 device.
+fn get_hardware_adapter(
+    dxgi_factory: &IDXGIFactory6,
+    debug_layer_available: bool,
+) -> Result<CreatedDevice> {
+    for adapter in adapters_in_order(dxgi_factory) {
         if let Ok(desc) = unsafe { adapter.GetDesc1() } {
             let gpu_name = String::from_utf16_lossy(&desc.Description)
                 .trim_matches(char::from(0))
@@ -314,5 +388,19 @@ fn get_device(
         Err(anyhow::anyhow!(
             "Required feature StructuredBuffer is not supported by GPU/driver"
         ))
+    }
+}
+
+#[cfg(test)]
+mod gpu_preference_tests {
+    use super::gpu_preference_of;
+
+    #[test]
+    fn the_preference_is_read_from_windows_value() {
+        assert_eq!(gpu_preference_of("GpuPreference=2;"), 2);
+        assert_eq!(gpu_preference_of("SwapEffectUpgradeEnable=1;GpuPreference=1;"), 1);
+        assert_eq!(gpu_preference_of("GpuPreference=0;\0"), 0);
+        assert_eq!(gpu_preference_of("SwapEffectUpgradeEnable=1;"), 0);
+        assert_eq!(gpu_preference_of(""), 0);
     }
 }
