@@ -6,6 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use futures::channel::oneshot;
 use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
 use windows::Win32::System::SystemServices::{MK_CONTROL, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
 
@@ -122,6 +123,20 @@ pub fn set_virtual_reader(reader: VirtualReader) {
 
 pub(crate) fn read_virtual(data: *mut std::ffi::c_void, fetch: bool) -> Option<Vec<std::path::PathBuf>> {
     VIRTUAL.get().and_then(|r| r(data, fetch)).filter(|p| !p.is_empty())
+}
+
+/// A virtual-file read that continues after the OLE drop callback returns.
+pub type AsyncVirtualReader = fn(data: *mut std::ffi::c_void) -> Option<oneshot::Receiver<Option<Vec<std::path::PathBuf>>>>;
+
+static ASYNC_VIRTUAL: std::sync::OnceLock<AsyncVirtualReader> = std::sync::OnceLock::new();
+
+/// Registers the asynchronous virtual-file reader (once; a second call is ignored).
+pub fn set_async_virtual_reader(reader: AsyncVirtualReader) {
+    let _ = ASYNC_VIRTUAL.set(reader);
+}
+
+pub(crate) fn read_virtual_async(data: *mut std::ffi::c_void) -> Option<oneshot::Receiver<Option<Vec<std::path::PathBuf>>>> {
+    ASYNC_VIRTUAL.get().and_then(|r| r(data))
 }
 
 /// rustyfiles fork: the paths a drop carries, given to the application at the drop before its handlers run, so that it can keep

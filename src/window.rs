@@ -1236,7 +1236,7 @@ fn mouse_button_held() -> bool {
 }
 
 #[implement(IDropTarget)]
-struct WindowsDragDropHandler(pub Rc<WindowsWindowInner>, RefCell<SmallVec<[PathBuf; 2]>>);
+struct WindowsDragDropHandler(pub Rc<WindowsWindowInner>, Rc<RefCell<SmallVec<[PathBuf; 2]>>>);
 
 /// rustyfiles fork: the `CF_HDROP` paths of a data object, or `None` when it offers none.
 unsafe fn read_hdrop_paths(idata_obj: &IDataObject) -> Option<SmallVec<[PathBuf; 2]>> {
@@ -1282,6 +1282,23 @@ impl WindowsDragDropHandler {
             func(input);
             self.0.state.callbacks.input.set(Some(func));
         }
+    }
+
+    fn finish_drop(&self, position: Point<Pixels>, fresh: Option<SmallVec<[PathBuf; 2]>>) {
+        let fresh = fresh.map(|f| SmallVec::from_vec(crate::dnd_hint::keep_dropped(f.into_vec())));
+        if let Some(fresh) = fresh {
+            let changed = *self.1.borrow() != fresh;
+            if changed {
+                *self.1.borrow_mut() = fresh.clone();
+                self.handle_drag_drop(PlatformInput::FileDrop(FileDropEvent::Exited));
+                self.handle_drag_drop(PlatformInput::FileDrop(FileDropEvent::Entered {
+                    position,
+                    paths: ExternalPaths(fresh),
+                }));
+            }
+        }
+        self.handle_drag_drop(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
+        crate::dnd_hint::clear_allowed();
     }
 }
 
@@ -1420,31 +1437,25 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         // rustyfiles fork: some sources hand out final paths only once the mouse button is up.
         // WinRAR gives a bare file name during DragEnter and extracts into %TEMP%\Rar$DRa…
         // only when CF_HDROP is read at drop time, so read it again and swap in the new paths.
-        // (a drag of virtual files is written now: its files get their real paths here)
-        let fresh = unsafe { read_drag_paths(idata_obj, true) };
-        // (the application may keep files the source takes away after the drag: it gives the paths to go on with)
-        let fresh = fresh.map(|f| SmallVec::from_vec(crate::dnd_hint::keep_dropped(f.into_vec())));
-        if let Some(fresh) = fresh {
-            let changed = *self.1.borrow() != fresh;
-            if changed {
-                *self.1.borrow_mut() = fresh.clone();
-                self.handle_drag_drop(PlatformInput::FileDrop(FileDropEvent::Exited));
-                self.handle_drag_drop(PlatformInput::FileDrop(FileDropEvent::Entered {
-                    position,
-                    paths: ExternalPaths(fresh),
-                }));
-            }
-        }
-        let input = PlatformInput::FileDrop(FileDropEvent::Submit {
-            position: logical_point(
+        // A virtual-file source may instead return a receiver: the worker reads it after this callback returns.
+        if unsafe { read_hdrop_paths(idata_obj) }.is_none()
+            && let Some(receiver) = crate::dnd_hint::read_virtual_async(idata_obj.as_raw())
+        {
+            let this = self.0.clone();
+            let paths = self.1.clone();
+            let position = logical_point(
                 cursor_position.x as f32,
                 cursor_position.y as f32,
                 scale_factor,
-            ),
-        });
-        // (the application reads `dnd_hint::allowed()` while it handles the drop, inside this call)
-        self.handle_drag_drop(input);
-        crate::dnd_hint::clear_allowed();
+            );
+            self.0.executor.spawn(async move {
+                let fresh = receiver.await.ok().flatten().map(SmallVec::from_vec);
+                WindowsDragDropHandler(this, paths).finish_drop(position, fresh);
+            }).detach();
+            return Ok(());
+        }
+        let fresh = unsafe { read_drag_paths(idata_obj, true) };
+        self.finish_drop(position, fresh);
 
         Ok(())
     }
@@ -1679,7 +1690,7 @@ fn get_module_handle() -> HMODULE {
 
 fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
     let window_handle = window.hwnd;
-    let handler = WindowsDragDropHandler(window.clone(), RefCell::default());
+    let handler = WindowsDragDropHandler(window.clone(), Rc::new(RefCell::default()));
     // The lifetime of `IDropTarget` is handled by Windows, it won't release until
     // we call `RevokeDragDrop`.
     // So, it's safe to drop it here.
