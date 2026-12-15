@@ -138,13 +138,20 @@ pub(crate) struct DrawCoordinator {
     /// nest GPUI draws. Nested draws are wasted work whose output is
     /// immediately redrawn, so we defer them instead.
     drawing: Cell<bool>,
+    in_drop_call: Cell<u32>,
 }
 
 impl DrawCoordinator {
     pub(crate) fn new() -> Self {
         Self {
             drawing: Cell::new(false),
+            in_drop_call: Cell::new(0),
         }
+    }
+
+    pub(crate) fn enter_drop_call(&self) -> DropCallGuard<'_> {
+        self.in_drop_call.set(self.in_drop_call.get() + 1);
+        DropCallGuard { coordinator: self }
     }
 
     fn try_begin_draw(&self) -> Option<DrawWindowGuard<'_>> {
@@ -153,12 +160,23 @@ impl DrawCoordinator {
         // re-entrantly during GPUI-initiated draws (e.g. key dispatch or
         // opening a window draws synchronously) are deferred by GPUI's
         // `on_request_frame` callback itself, which no-ops in that case.
-        if self.drawing.get() {
+        if self.drawing.get() || self.in_drop_call.get() > 0 {
             None
         } else {
             self.drawing.set(true);
             Some(DrawWindowGuard { coordinator: self })
         }
+    }
+}
+
+pub(crate) struct DropCallGuard<'a> {
+    coordinator: &'a DrawCoordinator,
+}
+
+impl Drop for DropCallGuard<'_> {
+    fn drop(&mut self) {
+        let n = self.coordinator.in_drop_call.get();
+        self.coordinator.in_drop_call.set(n.saturating_sub(1));
     }
 }
 
